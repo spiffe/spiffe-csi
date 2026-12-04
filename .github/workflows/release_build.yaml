@@ -129,3 +129,23 @@ jobs:
         run: |
           tar xvf images.tar.gz
           ./.github/workflows/scripts/push-images.sh "${GITHUB_REF#refs/tags/v}"
+
+  release:
+    runs-on: ubuntu-24.04
+    needs: [publish]
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Extract release notes
+        run: ./.github/workflows/scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > release-notes.md
+      - name: Create release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Create the release for the existing tag, titled after it (e.g.
+        # v1.5.2), with the notes from the matching CHANGELOG.md section.
+        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file release-notes.md --verify-tag
