@@ -14,6 +14,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # Fail before the images are published if CHANGELOG.md has no notes for
+      # the tag, since the release job needs them to create the release.
+      - name: Check release notes
+        run: ./.github/workflows/scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > /dev/null
       - name: Setup go
         uses: actions/setup-go@v7
         with:
