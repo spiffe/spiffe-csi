@@ -24,13 +24,13 @@ workload pods.
 
 ## How it Works
 
-This component is generally deployed as a container in the DaemonSet that
-provides the Workload API implementation (e.g SPIRE agent) and registered with
-the kubelet using the official CSI Node Driver Registrar image. The SPIFFE CSI
-Driver and the Workload API implementation share the directory hosting the
-Workload API Unix Domain Socket using an `hostPath` volume. An `emptyDir`
-volume cannot be used since the backing directory would be removed if the
-SPIFFE CSI Driver pod is restarted, invalidating the mount into workload
+This component is generally deployed in a DaemonSet of its own, next to the
+DaemonSet that provides the Workload API implementation (e.g SPIRE agent), and
+registered with the kubelet using the official CSI Node Driver Registrar image.
+The SPIFFE CSI Driver and the Workload API implementation share the directory
+hosting the Workload API Unix Domain Socket using an `hostPath` volume. An
+`emptyDir` volume cannot be used since the backing directory would be removed if
+the SPIFFE CSI Driver pod is restarted, invalidating the mount into workload
 containers.
 
 When pods declare an ephemeral inline mount using this driver, the driver is
@@ -107,7 +107,23 @@ value controls it.
 
 [example/config/spiffe-csi-driver.yaml](./example/config/spiffe-csi-driver.yaml)
 deploys the driver for a SPIRE agent that serves the Workload API from
-`/run/spire/agent-sockets` on the node. A deployment consists of:
+`/run/spire/agent-sockets` on the node. To deploy it next to an existing SPIRE
+agent:
+
+1. Set the `path` of the `spire-agent-socket-dir` volume to the `hostPath` that
+   the agent mounts its socket directory from. The agent of the
+   [SPIRE Kubernetes quickstart](https://spiffe.io/docs/latest/try/getting-started-k8s/),
+   for example, uses `/run/spire/sockets`. If the two differ, the driver hands
+   workloads an empty directory.
+
+1. Apply the manifest. It deploys the driver in the `spire` namespace, which
+   must already exist:
+
+    ```
+    $ kubectl apply -f example/config/spiffe-csi-driver.yaml
+    ```
+
+Any deployment of the driver, like the one in the example, consists of:
 
 * A `CSIDriver` object named after the plugin (`csi.spiffe.io` unless changed
   with `-plugin-name`). It must set:
