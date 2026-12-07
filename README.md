@@ -24,13 +24,13 @@ workload pods.
 
 ## How it Works
 
-This component is generally deployed as a container in the DaemonSet that
-provides the Workload API implementation (e.g SPIRE agent) and registered with
-the kubelet using the official CSI Node Driver Registrar image. The SPIFFE CSI
-Driver and the Workload API implementation share the directory hosting the
-Workload API Unix Domain Socket using an `hostPath` volume. An `emptyDir`
-volume cannot be used since the backing directory would be removed if the
-SPIFFE CSI Driver pod is restarted, invalidating the mount into workload
+This component is generally deployed in a DaemonSet of its own, next to the
+DaemonSet that provides the Workload API implementation (e.g SPIRE agent), and
+registered with the kubelet using the official CSI Node Driver Registrar image.
+The SPIFFE CSI Driver and the Workload API implementation share the directory
+hosting the Workload API Unix Domain Socket using an `hostPath` volume. An
+`emptyDir` volume cannot be used since the backing directory would be removed if
+the SPIFFE CSI Driver pod is restarted, invalidating the mount into workload
 containers.
 
 When pods declare an ephemeral inline mount using this driver, the driver is
@@ -95,11 +95,121 @@ CSI drivers are registered as plugins and otherwise interact with the Kubelet,
 which requires several `hostPath` volumes. As such, this driver cannot be used
 in environments where `hostPath` volumes are forbidden.
 
-## Example
+## Installation
 
-An example deployment can be found [here](./example).
+### Helm
+
+The [SPIRE Helm chart](https://github.com/spiffe/helm-charts-hardened) deploys
+the driver along with the SPIRE agent by default. The `spiffe-csi-driver.enabled`
+value controls it.
+
+### Manifests
+
+[example/config/spiffe-csi-driver.yaml](./example/config/spiffe-csi-driver.yaml)
+deploys the driver for a SPIRE agent that serves the Workload API from
+`/run/spire/agent-sockets` on the node. To deploy it next to an existing SPIRE
+agent:
+
+1. Set the `path` of the `spire-agent-socket-dir` volume to the `hostPath` that
+   the agent mounts its socket directory from. The agent of the
+   [SPIRE Kubernetes quickstart](https://spiffe.io/docs/latest/try/getting-started-k8s/),
+   for example, uses `/run/spire/sockets`. If the two differ, the driver hands
+   workloads an empty directory.
+
+1. Apply the manifest. It deploys the driver in the `spire` namespace, which
+   must already exist:
+
+    ```
+    $ kubectl apply -f example/config/spiffe-csi-driver.yaml
+    ```
+
+Any deployment of the driver, like the one in the example, consists of:
+
+* A `CSIDriver` object named after the plugin (`csi.spiffe.io` unless changed
+  with `-plugin-name`). It must set:
+  * `volumeLifecycleModes: [Ephemeral]`, since the driver only serves ephemeral
+    inline volumes.
+  * `podInfoOnMount: true`. The kubelet only tells the driver that a volume is
+    ephemeral as part of the pod information, and the driver refuses to publish
+    a volume that is not marked ephemeral.
+
+  The example also sets `attachRequired: false`, since there is nothing to
+  attach, and `fsGroupPolicy: None`, so the kubelet leaves the ownership of the
+  socket alone.
+* A DaemonSet that runs the driver next to the
+  [CSI Node Driver Registrar](https://github.com/kubernetes-csi/node-driver-registrar),
+  with these `hostPath` volumes:
+  * The Workload API socket directory, shared with the Workload API
+    implementation and passed to the driver with `-workload-api-socket-dir`. It
+    has to be a `hostPath` volume (see
+    [Broken Mount when the CSI Driver Pod is Restarted](#broken-mount-when-the-csi-driver-pod-is-restarted)).
+  * The driver's directory in the kubelet plugins directory
+    (`/var/lib/kubelet/plugins/csi.spiffe.io` for the default plugin name),
+    where the driver serves the CSI socket set with `-csi-socket-path`. The
+    registrar is given the socket's path on the node with
+    `-kubelet-registration-path`.
+  * The kubelet pods directory (`/var/lib/kubelet/pods`), mounted with
+    `mountPropagation: Bidirectional` so the volumes that the driver mounts reach
+    workload containers. Kubernetes only allows this in a privileged container.
+  * The kubelet plugin registration directory
+    (`/var/lib/kubelet/plugins_registry`), for the registrar.
+* The node name, set from `spec.nodeName` in the `MY_NODE_NAME` environment
+  variable of the driver (see `-node-id-env`).
+
+The [example](./example) walks through deploying SPIRE, the driver and a
+workload on a Kind cluster.
+
+## Usage
+
+Workloads declare an ephemeral inline volume that uses the driver and mount it
+where they look for the Workload API socket. The `csi` volume source must set
+`readOnly: true`, or the driver refuses to publish it:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workload
+spec:
+  containers:
+  - name: workload
+    image: workload:latest
+    volumeMounts:
+    - name: spiffe-workload-api
+      mountPath: /spiffe-workload-api
+      readOnly: true
+    env:
+    - name: SPIFFE_ENDPOINT_SOCKET
+      value: unix:///spiffe-workload-api/spire-agent.sock
+  volumes:
+  - name: spiffe-workload-api
+    csi:
+      driver: "csi.spiffe.io"
+      readOnly: true
+```
+
+The socket name in `SPIFFE_ENDPOINT_SOCKET` depends on how the Workload API
+implementation is configured.
 
 ## Configuration
+
+### Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-workload-api-socket-dir` | | Path to the Workload API socket directory in the driver container. Required. |
+| `-csi-socket-path` | `/spiffe-csi/csi.sock` | Path to the CSI socket in the driver container, which the kubelet and the registrar connect to. |
+| `-plugin-name` | `csi.spiffe.io` | Name the driver registers with. It must match the name of the `CSIDriver` object and the `driver` of the workload volumes. |
+| `-node-id` | | Node ID reported to the kubelet. If unset, it is read from the environment variable named by `-node-id-env`. |
+| `-node-id-env` | `MY_NODE_NAME` | Environment variable to read the node ID from when `-node-id` is unset. |
+| `-log-format` | `text` | Log format, `text` or `json`. See [Logging](#logging). |
+| `-recursive-bind` | `false` | Also publish anything mounted beneath the Workload API socket directory. See [Recursive Bind](#recursive-bind). |
+
+To serve more than one Workload API socket directory on a node, such as for a
+second SPIRE agent, run one instance of the driver for each. Every instance
+needs its own `-plugin-name`, `CSIDriver` object and directory in the kubelet
+plugins directory for its CSI socket. Workloads pick an instance with the
+`driver` of their volume.
 
 ### Logging
 

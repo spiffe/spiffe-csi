@@ -23,7 +23,7 @@ from a SPIFFE-aware workload.
     $ ./build-and-load-workload-image.sh
     ```
 
-1. Deploy SPIRE and the SPIFFE CSI Driver (which resides in the same DaemonSet as the SPIRE Agent):
+1. Deploy SPIRE and the SPIFFE CSI Driver (which runs in a DaemonSet of its own, next to the SPIRE Agent):
 
     ```
     $ ./deploy-spire-and-csi-driver.sh
